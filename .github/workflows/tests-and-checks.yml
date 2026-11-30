@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       # The base images need a login. Dependabot pushes get no secrets, so they skip the build.
       - name: Login to DHI registry
