@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 from eth_typing import ChecksumAddress, HexStr
+from structlog.testing import capture_logs
 from web3 import Web3
 
 from src.blockchain.contracts.exit_penalties import ExitPenaltiesContract
@@ -44,6 +45,12 @@ def _make_validator(pubkey=PUBKEY, module_id=MODULE_ID, node_op_id=NODE_OP_ID):
         "valIndex": 0,
         "index": 0,
     }
+
+
+def _assert_report_dropped(bot):
+    assert DATA_KEY not in bot.validators_map
+    assert DATA_KEY not in bot.data_format_map
+    assert DATA_KEY not in bot.data_bytes_map
 
 
 def _seed_bot_state(bot, validators):
@@ -191,7 +198,7 @@ class TestCheckAndTriggerExitsNewModule:
         bot._check_and_trigger_exits(DATA_KEY)
 
         bot._trigger_exits_transaction.assert_not_called()
-        assert bot.validators_map[DATA_KEY] == []
+        _assert_report_dropped(bot)
 
     def test_exited_validator_removed_from_state(self):
         mock_exit_penalties = Mock()
@@ -204,7 +211,64 @@ class TestCheckAndTriggerExitsNewModule:
 
         bot._trigger_exits_transaction.assert_not_called()
         mock_exit_penalties.is_exit_delay_applicable.assert_not_called()
-        assert bot.validators_map[DATA_KEY] == []
+        _assert_report_dropped(bot)
+
+
+class TestFullyExitedReportCleanup:
+    """A report whose validators are all gone must leave the state, not linger as []."""
+
+    def test_report_kept_while_some_validators_remain(self):
+        exited = _make_validator(pubkey=HexStr("0x" + "01" * 48))
+        pending = _make_validator(pubkey=HexStr("0x" + "02" * 48))
+        mock_exit_penalties = Mock()
+        mock_exit_penalties.is_exit_delay_applicable.return_value = False
+
+        bot = _make_bot(exit_penalties_map={MODULE_ID: mock_exit_penalties})
+        bot.cl_client.is_validator_exited.side_effect = lambda pubkey: (
+            pubkey == exited["pubkey"],
+            False,
+        )
+        _seed_bot_state(bot, [exited, pending])
+
+        bot._check_and_trigger_exits(DATA_KEY)
+
+        assert bot.validators_map[DATA_KEY] == [pending]
+        assert DATA_KEY in bot.data_format_map
+        assert DATA_KEY in bot.data_bytes_map
+
+    def test_next_cycle_does_not_warn_about_fully_exited_report(self):
+        bot = _make_bot()
+        bot.cl_client.is_validator_exited.return_value = (True, False)
+        _seed_bot_state(bot, [_make_validator()])
+
+        bot._check_and_trigger_exits(DATA_KEY)
+        with capture_logs() as logs:
+            for data_key in list(bot.validators_map.keys()):
+                bot._check_and_trigger_exits(data_key)
+
+        assert [log for log in logs if log["log_level"] == "warning"] == []
+
+    def test_empty_report_dropped_without_warning(self):
+        bot = _make_bot()
+        _seed_bot_state(bot, [])
+
+        with capture_logs() as logs:
+            bot._check_and_trigger_exits(DATA_KEY)
+
+        _assert_report_dropped(bot)
+        bot.cl_client.is_validator_exited.assert_not_called()
+        assert [log for log in logs if log["log_level"] == "warning"] == []
+
+    def test_missing_report_still_warns(self):
+        bot = _make_bot()
+
+        with capture_logs() as logs:
+            bot._check_and_trigger_exits(DATA_KEY)
+
+        warnings = [log["event"] for log in logs if log["log_level"] == "warning"]
+        assert [w["msg"] for w in warnings] == [
+            "No validators or data_format found for data_key"
+        ]
 
 
 class TestRefreshModules:

@@ -310,13 +310,17 @@ class TriggerExitBot:
         validators = self.validators_map.get(data_key)
         data_format = self.data_format_map.get(data_key)
 
-        if not validators or data_format is None:
+        if validators is None or data_format is None:
             logger.warning(
                 {
                     "msg": "No validators or data_format found for data_key",
                     "data_hash": data_key,
                 }
             )
+            return
+
+        if not validators:
+            self._drop_report(data_key)
             return
 
         logger.info(
@@ -477,6 +481,8 @@ class TriggerExitBot:
                     "remaining_count": len(self.validators_map[data_key]),
                 }
             )
+            if not self.validators_map[data_key]:
+                self._drop_report(data_key)
 
         for (module_id, status), count in status_counts.items():
             VALIDATORS_CHECKED.labels(module_id=module_id, status=status).set(count)
@@ -500,6 +506,23 @@ class TriggerExitBot:
             )
         else:
             logger.info({"msg": "No validators to trigger exits for"})
+
+    def _drop_report(self, data_key: str) -> None:
+        """Forget a report with nothing left to check.
+
+        Keeping it as an empty entry would re-scan it every cycle forever and
+        retain its raw exit data. It is never re-read afterwards: events are
+        scanned incrementally from the last processed block.
+        """
+        self.validators_map.pop(data_key, None)
+        self.data_format_map.pop(data_key, None)
+        self.data_bytes_map.pop(data_key, None)
+        logger.info(
+            {
+                "msg": "No validators left to check, dropping report from state",
+                "data_hash": data_key,
+            }
+        )
 
     def _trigger_exits_transaction(
         self,
